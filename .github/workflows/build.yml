@@ -10,22 +10,20 @@ jobs:
         with: {gradle-version: '8.7'}
       - name: Create project
         run: |
-          mkdir -p .
+          mkdir -p app/src/main/res/xml app/src/main/java/com/sara/voice
           cat > settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
           include ':app'
           EOF
-          mkdir -p app
           cat > app/build.gradle <<'EOF'
           plugins { id 'com.android.application' version '8.5.2' }
           android {
             namespace 'com.sara.voice'
             compileSdk 34
-            defaultConfig { applicationId 'com.sara.voice'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+            defaultConfig { applicationId 'com.sara.voice'; minSdk 26; targetSdk 34; versionCode 2; versionName '2.0' }
           }
           EOF
-          mkdir -p app/src/main
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.RECORD_AUDIO"/>
@@ -45,14 +43,13 @@ jobs:
             </application>
           </manifest>
           EOF
-          mkdir -p app/src/main/res/xml
           cat > app/src/main/res/xml/service.xml <<'EOF'
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
             android:accessibilityEventTypes="typeWindowStateChanged"
             android:accessibilityFeedbackType="feedbackGeneric"
+            android:canRetrieveWindowContent="true"
             android:canPerformGestures="true"/>
           EOF
-          mkdir -p app/src/main/java/com/sara/voice
           cat > app/src/main/java/com/sara/voice/MainActivity.java <<'EOF'
           package com.sara.voice;
           import android.app.Activity;
@@ -75,14 +72,13 @@ jobs:
               a.setText("٢. تفعيل خدمة إمكانية الوصول");
               a.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
               TextView t = new TextView(this);
-              t.setText("بعد التفعيل يظهر زر 🎤 فوق الشاشة.\nقولي: افتح واتساب، اتصل بأحمد، انزل، اطلع، ارجع، الرئيسية، الإشعارات");
+              t.setText("قولي: افتح يوتيوب، التالي، السابق، اكتب مرحبا، ارسل، اضغط إعجاب، ارجع، الرئيسية");
               t.setTextSize(18);
               l.addView(p); l.addView(a); l.addView(t);
               setContentView(l);
             }
           }
           EOF
-          mkdir -p app/src/main/java/com/sara/voice
           cat > app/src/main/java/com/sara/voice/VoiceService.java <<'EOF'
           package com.sara.voice;
           import android.accessibilityservice.*;
@@ -93,39 +89,69 @@ jobs:
           import android.graphics.PixelFormat;
           import android.net.Uri;
           import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.provider.ContactsContract.CommonDataKinds.Phone;
           import android.speech.*;
           import android.util.DisplayMetrics;
           import android.view.*;
           import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
           import android.widget.*;
 
           public class VoiceService extends AccessibilityService {
             private Button mic;
             private SpeechRecognizer rec;
+            private boolean on = true;
+            private final Handler h = new Handler(Looper.getMainLooper());
+            private final Runnable restart = () -> listen();
 
             @Override protected void onServiceConnected() {
+              on = true;
               mic = new Button(this);
-              mic.setText("🎤");
-              mic.setTextSize(24);
+              mic.setTextSize(20);
               WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-2, -2,
                   WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                   WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
               lp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
               getSystemService(WindowManager.class).addView(mic, lp);
-              mic.setOnClickListener(v -> listen());
+              mic.setOnClickListener(v -> {
+                on = !on;
+                h.removeCallbacks(restart);
+                if (on) listen();
+                else { mic.setText("⏸"); if (rec != null) rec.cancel(); }
+              });
+              listen();
+            }
+
+            @Override public void onDestroy() {
+              on = false;
+              h.removeCallbacks(restart);
+              if (rec != null) rec.destroy();
+              super.onDestroy();
+            }
+
+            private void again() {
+              h.removeCallbacks(restart);
+              if (on) h.postDelayed(restart, 600);
             }
 
             private void listen() {
+              if (!on) return;
+              mic.setText("🔴");
               if (rec != null) rec.destroy();
               rec = SpeechRecognizer.createSpeechRecognizer(this);
               rec.setRecognitionListener(new RecognitionListener() {
                 public void onResults(Bundle r) {
-                  mic.setText("🎤");
                   run(r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).get(0));
+                  again();
                 }
-                public void onError(int e) { mic.setText("🎤"); say("لم أسمع، رمز الخطأ " + e); }
-                public void onReadyForSpeech(Bundle b) { mic.setText("🔴"); }
+                public void onError(int e) {
+                  if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    on = false; mic.setText("⏸"); say("اسمحي بالميكروفون من التطبيق");
+                  } else again();
+                }
+                public void onReadyForSpeech(Bundle b) {}
                 public void onBeginningOfSpeech() {}
                 public void onRmsChanged(float v) {}
                 public void onBufferReceived(byte[] b) {}
@@ -146,16 +172,47 @@ jobs:
             private void say(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
             private void run(String heard) {
+              heard = heard.trim();
               String c = norm(heard);
               say(heard);
               if (c.startsWith("افتح ")) open(c.substring(5).trim());
               else if (c.startsWith("اتصل ")) call(c.substring(5).trim());
-              else if (c.contains("ارجع")) performGlobalAction(GLOBAL_ACTION_BACK);
-              else if (c.contains("الرئيسيه")) performGlobalAction(GLOBAL_ACTION_HOME);
-              else if (c.contains("الاشعارات")) performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
-              else if (c.contains("انزل")) swipe(0.75f, 0.25f);
-              else if (c.contains("اطلع")) swipe(0.25f, 0.75f);
-              else say("أمر غير معروف");
+              else if (c.startsWith("اكتب ")) write(heard.substring(5));
+              else if (c.startsWith("اضغط ")) click(c.substring(5).trim());
+              else if (c.equals("ارسل") || c.equals("ارسال")) { if (!click("ارسال") && !click("ارسل")) click("send"); }
+              else if (c.equals("التالي") || c.equals("اقلب") || c.equals("انزل")) swipe(0.8f, 0.2f);
+              else if (c.equals("السابق") || c.equals("اطلع")) swipe(0.2f, 0.8f);
+              else if (c.equals("ارجع")) performGlobalAction(GLOBAL_ACTION_BACK);
+              else if (c.equals("الرئيسيه")) performGlobalAction(GLOBAL_ACTION_HOME);
+              else if (c.equals("الاشعارات")) performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+            }
+
+            private AccessibilityNodeInfo find(AccessibilityNodeInfo n, String label) {
+              if (n == null) return null;
+              if (label == null) { if (n.isEditable()) return n; }
+              else if (norm(n.getText() + " " + n.getContentDescription()).contains(label)) return n;
+              for (int i = 0; i < n.getChildCount(); i++) {
+                AccessibilityNodeInfo f = find(n.getChild(i), label);
+                if (f != null) return f;
+              }
+              return null;
+            }
+
+            private void write(String text) {
+              AccessibilityNodeInfo root = getRootInActiveWindow();
+              if (root == null) return;
+              AccessibilityNodeInfo n = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+              if (n == null || !n.isEditable()) n = find(root, null);
+              if (n == null) { say("اضغطي على خانة الكتابة أولا"); return; }
+              Bundle b = new Bundle();
+              b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+              n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+            }
+
+            private boolean click(String label) {
+              AccessibilityNodeInfo n = find(getRootInActiveWindow(), label);
+              while (n != null && !n.isClickable()) n = n.getParent();
+              return n != null && n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             }
 
             private void swipe(float from, float to) {
@@ -164,7 +221,7 @@ jobs:
               p.moveTo(m.widthPixels / 2f, m.heightPixels * from);
               p.lineTo(m.widthPixels / 2f, m.heightPixels * to);
               dispatchGesture(new GestureDescription.Builder()
-                  .addStroke(new GestureDescription.StrokeDescription(p, 0, 300)).build(), null, null);
+                  .addStroke(new GestureDescription.StrokeDescription(p, 0, 200)).build(), null, null);
             }
 
             private void open(String name) {
@@ -185,9 +242,7 @@ jobs:
 
             private void call(String name) {
               if (name.startsWith("ب")) name = name.substring(1).trim();
-              if (checkSelfPermission("android.permission.READ_CONTACTS") != PackageManager.PERMISSION_GRANTED) {
-                say("اسمحي بالوصول لجهات الاتصال"); return;
-              }
+              if (checkSelfPermission("android.permission.READ_CONTACTS") != PackageManager.PERMISSION_GRANTED) return;
               try (Cursor c = getContentResolver().query(Phone.CONTENT_URI,
                   new String[]{Phone.DISPLAY_NAME, Phone.NUMBER}, null, null, null)) {
                 while (c != null && c.moveToNext()) {
