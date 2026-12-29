@@ -1,0 +1,124 @@
+name: AI APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - uses: actions/cache@v4
+        with: {path: ~/.android/debug.keystore, key: debug-key}
+      - name: Add Gemini
+        run: |
+          python3 - <<'PY'
+          import yaml, subprocess
+          y = yaml.safe_load(open('.github/workflows/build.yml', encoding='utf-8'))
+          for s in y['jobs']['build']['steps']:
+              if s.get('name') == 'Create project':
+                  subprocess.run(['bash', '-e', '-c', s['run']], check=True)
+          def edit(p, old, new):
+              t = open(p, encoding='utf-8').read()
+              assert old in t, old
+              open(p, 'w', encoding='utf-8').write(t.replace(old, new, 1))
+          d = 'app/src/main/java/com/sara/voice/'
+          v = d + 'VoiceService.java'
+          m = 'app/src/main/AndroidManifest.xml'
+          edit('app/build.gradle', 'versionCode 3', 'versionCode 4')
+          edit(m, '<application ', '<uses-permission android:name="android.permission.INTERNET"/>\n<application android:allowBackup="false" ')
+          edit(d + 'MainActivity.java', 'setContentView(l);', r'''EditText k = new EditText(this);
+          k.setHint("الصقي مفتاح Gemini هنا");
+          k.setInputType(129);
+          Button s = new Button(this);
+          s.setText("حفظ المفتاح");
+          s.setOnClickListener(x -> {
+            getSharedPreferences("s", 0).edit().putString("key", k.getText().toString().trim()).apply();
+            k.setText("");
+            Toast.makeText(this, "تم الحفظ", Toast.LENGTH_SHORT).show();
+          });
+          l.addView(k); l.addView(s);
+          setContentView(l);''')
+          edit(v, 'if (quick(c)) return;', 'if (answer(c)) return;\nif (quick(c)) return;')
+          edit(v, 'click("send"); }', 'click("send"); }\nelse if (c.startsWith("يا مساعد ")) ai(heard.substring(9));')
+          edit(v, '@Override public void onAccessibilityEvent', r'''private Runnable pending;
+
+          private void show(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+          private boolean answer(String c) {
+            if (pending == null) return false;
+            if (c.equals("نعم") || c.equals("تاكيد")) { Runnable r = pending; pending = null; r.run(); return true; }
+            if (c.equals("لا")) { pending = null; say("تم الإلغاء"); return true; }
+            return false;
+          }
+
+          private void confirm(String q, Runnable r) {
+            pending = r;
+            show(q + " ؟ قولي نعم أو لا");
+            h.postDelayed(() -> { if (pending == r) pending = null; }, 20000);
+          }
+
+          private void ai(String text) {
+            String key = getSharedPreferences("s", 0).getString("key", "");
+            if (key.isEmpty()) { say("أضيفي المفتاح في التطبيق"); return; }
+            say("أفكر...");
+            new Thread(() -> {
+              try {
+                String prompt = "You control an Android phone. The user speaks Arabic. Reply only with a JSON array of steps, each {\"a\":action,\"t\":text}. Actions: open (app name), click (visible label), write (text), send, call (contact name), next, prev, back, home, say (short Arabic answer). User: " + text;
+                org.json.JSONObject part = new org.json.JSONObject().put("text", prompt);
+                org.json.JSONObject body = new org.json.JSONObject()
+                    .put("contents", new org.json.JSONArray().put(new org.json.JSONObject().put("parts", new org.json.JSONArray().put(part))))
+                    .put("generationConfig", new org.json.JSONObject().put("responseMimeType", "application/json"));
+                java.net.HttpURLConnection u = (java.net.HttpURLConnection) new java.net.URL(
+                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent").openConnection();
+                u.setConnectTimeout(15000);
+                u.setReadTimeout(30000);
+                u.setDoOutput(true);
+                u.setRequestProperty("Content-Type", "application/json");
+                u.setRequestProperty("x-goog-api-key", key);
+                try (java.io.OutputStream o = u.getOutputStream()) { o.write(body.toString().getBytes("UTF-8")); }
+                if (u.getResponseCode() != 200) {
+                  int code = u.getResponseCode();
+                  h.post(() -> show("خطأ Gemini رقم " + code));
+                  return;
+                }
+                java.util.Scanner in = new java.util.Scanner(u.getInputStream(), "UTF-8").useDelimiter("\\A");
+                String out = new org.json.JSONObject(in.next()).getJSONArray("candidates").getJSONObject(0)
+                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
+                org.json.JSONArray a = new org.json.JSONArray(out);
+                h.post(() -> steps(a, 0));
+              } catch (Exception e) {
+                h.post(() -> show("تعذر الاتصال بـ Gemini"));
+              }
+            }).start();
+          }
+
+          private void steps(org.json.JSONArray a, int n) {
+            org.json.JSONObject s = a.optJSONObject(n);
+            if (s == null || !on) return;
+            String act = s.optString("a");
+            String t = s.optString("t");
+            Runnable next = () -> h.postDelayed(() -> steps(a, n + 1), 1800);
+            if (act.equals("call")) { confirm("أتصل بـ " + t, () -> { call(norm(t)); next.run(); }); return; }
+            if (act.equals("click")) { confirm("أضغط " + t, () -> { click(norm(t)); next.run(); }); return; }
+            if (act.equals("send")) {
+              confirm("أرسل الرسالة", () -> { if (!click("ارسال") && !click("ارسل")) click("send"); next.run(); });
+              return;
+            }
+            if (act.equals("open")) open(norm(t));
+            else if (act.equals("write")) write(t);
+            else if (act.equals("next")) quick("التالي");
+            else if (act.equals("prev")) quick("السابق");
+            else if (act.equals("back")) quick("ارجع");
+            else if (act.equals("home")) quick("الرئيسيه");
+            else if (act.equals("say")) show(t);
+            next.run();
+          }
+
+          @Override public void onAccessibilityEvent''')
+          PY
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: {name: voice-ai, path: app/build/outputs/apk/debug/app-debug.apk}
