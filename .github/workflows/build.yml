@@ -8,6 +8,8 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - uses: gradle/actions/setup-gradle@v4
         with: {gradle-version: '8.7'}
+      - uses: actions/cache@v4
+        with: {path: ~/.android/debug.keystore, key: debug-key}
       - name: Create project
         run: |
           mkdir -p app/src/main/res/xml app/src/main/java/com/sara/voice
@@ -21,7 +23,7 @@ jobs:
           android {
             namespace 'com.sara.voice'
             compileSdk 34
-            defaultConfig { applicationId 'com.sara.voice'; minSdk 26; targetSdk 34; versionCode 2; versionName '2.0' }
+            defaultConfig { applicationId 'com.sara.voice'; minSdk 26; targetSdk 34; versionCode 3; versionName '3.0' }
           }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
@@ -72,7 +74,7 @@ jobs:
               a.setText("٢. تفعيل خدمة إمكانية الوصول");
               a.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
               TextView t = new TextView(this);
-              t.setText("قولي: افتح يوتيوب، التالي، السابق، اكتب مرحبا، ارسل، اضغط إعجاب، ارجع، الرئيسية");
+              t.setText("قولي: ادخل على يوتيوب، التالي، السابق، اكتب مرحبا، ارسل، اضغط إعجاب، ارجع، الرئيسية");
               t.setTextSize(18);
               l.addView(p); l.addView(a); l.addView(t);
               setContentView(l);
@@ -85,8 +87,10 @@ jobs:
           import android.content.*;
           import android.content.pm.*;
           import android.database.Cursor;
+          import android.graphics.Color;
           import android.graphics.Path;
           import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
           import android.net.Uri;
           import android.os.Bundle;
           import android.os.Handler;
@@ -100,7 +104,8 @@ jobs:
           import android.widget.*;
 
           public class VoiceService extends AccessibilityService {
-            private Button mic;
+            private View mic;
+            private final GradientDrawable dot = new GradientDrawable();
             private SpeechRecognizer rec;
             private boolean on = true;
             private final Handler h = new Handler(Looper.getMainLooper());
@@ -108,18 +113,23 @@ jobs:
 
             @Override protected void onServiceConnected() {
               on = true;
-              mic = new Button(this);
-              mic.setTextSize(20);
-              WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-2, -2,
+              float d = getResources().getDisplayMetrics().density;
+              mic = new View(this);
+              dot.setShape(GradientDrawable.OVAL);
+              mic.setBackground(dot);
+              WindowManager.LayoutParams lp = new WindowManager.LayoutParams((int) (22 * d), (int) (22 * d),
                   WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
-              lp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                  PixelFormat.TRANSLUCENT);
+              lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+              lp.x = (int) (45 * d);
+              lp.y = (int) (6 * d);
               getSystemService(WindowManager.class).addView(mic, lp);
               mic.setOnClickListener(v -> {
                 on = !on;
                 h.removeCallbacks(restart);
                 if (on) listen();
-                else { mic.setText("⏸"); if (rec != null) rec.cancel(); }
+                else { dot.setColor(Color.GRAY); if (rec != null) rec.cancel(); }
               });
               listen();
             }
@@ -133,22 +143,34 @@ jobs:
 
             private void again() {
               h.removeCallbacks(restart);
-              if (on) h.postDelayed(restart, 600);
+              if (on) h.postDelayed(restart, 150);
             }
 
             private void listen() {
               if (!on) return;
-              mic.setText("🔴");
+              dot.setColor(Color.RED);
               if (rec != null) rec.destroy();
               rec = SpeechRecognizer.createSpeechRecognizer(this);
               rec.setRecognitionListener(new RecognitionListener() {
+                private boolean done;
                 public void onResults(Bundle r) {
+                  if (done) return;
+                  done = true;
                   run(r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).get(0));
                   again();
                 }
+                public void onPartialResults(Bundle b) {
+                  if (done || b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) == null) return;
+                  if (quick(norm(b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).get(0)))) {
+                    done = true;
+                    rec.cancel();
+                    again();
+                  }
+                }
                 public void onError(int e) {
+                  if (done) return;
                   if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                    on = false; mic.setText("⏸"); say("اسمحي بالميكروفون من التطبيق");
+                    on = false; dot.setColor(Color.GRAY); say("اسمحي بالميكروفون من التطبيق");
                   } else again();
                 }
                 public void onReadyForSpeech(Bundle b) {}
@@ -156,12 +178,12 @@ jobs:
                 public void onRmsChanged(float v) {}
                 public void onBufferReceived(byte[] b) {}
                 public void onEndOfSpeech() {}
-                public void onPartialResults(Bundle b) {}
                 public void onEvent(int t, Bundle b) {}
               });
               Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
               i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
               i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA");
+              i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
               rec.startListening(i);
             }
 
@@ -171,20 +193,28 @@ jobs:
 
             private void say(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
-            private void run(String heard) {
-              heard = heard.trim();
-              String c = norm(heard);
-              say(heard);
-              if (c.startsWith("افتح ")) open(c.substring(5).trim());
-              else if (c.startsWith("اتصل ")) call(c.substring(5).trim());
-              else if (c.startsWith("اكتب ")) write(heard.substring(5));
-              else if (c.startsWith("اضغط ")) click(c.substring(5).trim());
-              else if (c.equals("ارسل") || c.equals("ارسال")) { if (!click("ارسال") && !click("ارسل")) click("send"); }
-              else if (c.equals("التالي") || c.equals("اقلب") || c.equals("انزل")) swipe(0.8f, 0.2f);
+            private boolean quick(String c) {
+              if (c.equals("التالي") || c.equals("اقلب") || c.equals("انزل")) swipe(0.8f, 0.2f);
               else if (c.equals("السابق") || c.equals("اطلع")) swipe(0.2f, 0.8f);
               else if (c.equals("ارجع")) performGlobalAction(GLOBAL_ACTION_BACK);
               else if (c.equals("الرئيسيه")) performGlobalAction(GLOBAL_ACTION_HOME);
               else if (c.equals("الاشعارات")) performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+              else return false;
+              return true;
+            }
+
+            private void run(String heard) {
+              heard = heard.trim();
+              String c = norm(heard);
+              if (quick(c)) return;
+              say(heard);
+              if (c.startsWith("افتح ")) open(c.substring(5).trim());
+              else if (c.startsWith("ادخل على ")) open(c.substring(9).trim());
+              else if (c.startsWith("ادخل ")) open(c.substring(5).trim());
+              else if (c.startsWith("اتصل ")) call(c.substring(5).trim());
+              else if (c.startsWith("اكتب ")) write(heard.substring(5));
+              else if (c.startsWith("اضغط ")) click(c.substring(5).trim());
+              else if (c.equals("ارسل") || c.equals("ارسال")) { if (!click("ارسال") && !click("ارسل")) click("send"); }
             }
 
             private AccessibilityNodeInfo find(AccessibilityNodeInfo n, String label) {
@@ -221,17 +251,21 @@ jobs:
               p.moveTo(m.widthPixels / 2f, m.heightPixels * from);
               p.lineTo(m.widthPixels / 2f, m.heightPixels * to);
               dispatchGesture(new GestureDescription.Builder()
-                  .addStroke(new GestureDescription.StrokeDescription(p, 0, 200)).build(), null, null);
+                  .addStroke(new GestureDescription.StrokeDescription(p, 0, 120)).build(), null, null);
             }
 
             private void open(String name) {
               String[][] alias = {{"واتساب","whatsapp"},{"واتس","whatsapp"},{"يوتيوب","youtube"},{"انستقرام","instagram"},
-                  {"سناب","snapchat"},{"تيك توك","tiktok"},{"كروم","chrome"},{"تلقرام","telegram"}};
-              for (String[] a : alias) if (name.contains(a[0])) name = a[1];
+                  {"انستا","instagram"},{"سناب","snapchat"},{"تيك توك","tiktok"},{"كروم","chrome"},{"تلقرام","telegram"},
+                  {"فيسبوك","facebook"},{"فيس بوك","facebook"},{"ماسنجر","messenger"},{"سبوتيفاي","spotify"},
+                  {"جيميني","gemini"},{"كلاش رويال","clash royale"},{"كلود","claude"}};
               PackageManager pm = getPackageManager();
               Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+              String other = name;
+              for (String[] a : alias) if (name.contains(a[0])) other = a[1];
               for (ResolveInfo r : pm.queryIntentActivities(main, 0)) {
-                if (norm(r.loadLabel(pm).toString()).contains(name)) {
+                String label = norm(r.loadLabel(pm).toString());
+                if (label.contains(name) || label.contains(other)) {
                   startActivity(pm.getLaunchIntentForPackage(r.activityInfo.packageName)
                       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                   return;
