@@ -1,0 +1,212 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: '8.7'}
+      - name: Create project
+        run: |
+          mkdir -p .
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          mkdir -p app
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.sara.voice'
+            compileSdk 34
+            defaultConfig { applicationId 'com.sara.voice'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <queries>
+              <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+            </queries>
+            <application android:label="مساعدي الصوتي">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+              </activity>
+              <service android:name=".VoiceService" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/service"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/service.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+            android:accessibilityEventTypes="typeWindowStateChanged"
+            android:accessibilityFeedbackType="feedbackGeneric"
+            android:canPerformGestures="true"/>
+          EOF
+          mkdir -p app/src/main/java/com/sara/voice
+          cat > app/src/main/java/com/sara/voice/MainActivity.java <<'EOF'
+          package com.sara.voice;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              LinearLayout l = new LinearLayout(this);
+              l.setOrientation(LinearLayout.VERTICAL);
+              l.setPadding(48, 96, 48, 48);
+              Button p = new Button(this);
+              p.setText("١. السماح بالميكروفون وجهات الاتصال");
+              p.setOnClickListener(v -> requestPermissions(new String[]{
+                  "android.permission.RECORD_AUDIO", "android.permission.READ_CONTACTS"}, 1));
+              Button a = new Button(this);
+              a.setText("٢. تفعيل خدمة إمكانية الوصول");
+              a.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+              TextView t = new TextView(this);
+              t.setText("بعد التفعيل يظهر زر 🎤 فوق الشاشة.\nقولي: افتح واتساب، اتصل بأحمد، انزل، اطلع، ارجع، الرئيسية، الإشعارات");
+              t.setTextSize(18);
+              l.addView(p); l.addView(a); l.addView(t);
+              setContentView(l);
+            }
+          }
+          EOF
+          mkdir -p app/src/main/java/com/sara/voice
+          cat > app/src/main/java/com/sara/voice/VoiceService.java <<'EOF'
+          package com.sara.voice;
+          import android.accessibilityservice.*;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.database.Cursor;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.ContactsContract.CommonDataKinds.Phone;
+          import android.speech.*;
+          import android.util.DisplayMetrics;
+          import android.view.*;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.widget.*;
+
+          public class VoiceService extends AccessibilityService {
+            private Button mic;
+            private SpeechRecognizer rec;
+
+            @Override protected void onServiceConnected() {
+              mic = new Button(this);
+              mic.setText("🎤");
+              mic.setTextSize(24);
+              WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-2, -2,
+                  WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+              lp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+              getSystemService(WindowManager.class).addView(mic, lp);
+              mic.setOnClickListener(v -> listen());
+            }
+
+            private void listen() {
+              if (rec != null) rec.destroy();
+              rec = SpeechRecognizer.createSpeechRecognizer(this);
+              rec.setRecognitionListener(new RecognitionListener() {
+                public void onResults(Bundle r) {
+                  mic.setText("🎤");
+                  run(r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).get(0));
+                }
+                public void onError(int e) { mic.setText("🎤"); say("لم أسمع، رمز الخطأ " + e); }
+                public void onReadyForSpeech(Bundle b) { mic.setText("🔴"); }
+                public void onBeginningOfSpeech() {}
+                public void onRmsChanged(float v) {}
+                public void onBufferReceived(byte[] b) {}
+                public void onEndOfSpeech() {}
+                public void onPartialResults(Bundle b) {}
+                public void onEvent(int t, Bundle b) {}
+              });
+              Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-SA");
+              rec.startListening(i);
+            }
+
+            private static String norm(String s) {
+              return s.toLowerCase().replaceAll("[أإآ]", "ا").replace('ة', 'ه').replace('ى', 'ي').trim();
+            }
+
+            private void say(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+            private void run(String heard) {
+              String c = norm(heard);
+              say(heard);
+              if (c.startsWith("افتح ")) open(c.substring(5).trim());
+              else if (c.startsWith("اتصل ")) call(c.substring(5).trim());
+              else if (c.contains("ارجع")) performGlobalAction(GLOBAL_ACTION_BACK);
+              else if (c.contains("الرئيسيه")) performGlobalAction(GLOBAL_ACTION_HOME);
+              else if (c.contains("الاشعارات")) performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+              else if (c.contains("انزل")) swipe(0.75f, 0.25f);
+              else if (c.contains("اطلع")) swipe(0.25f, 0.75f);
+              else say("أمر غير معروف");
+            }
+
+            private void swipe(float from, float to) {
+              DisplayMetrics m = getResources().getDisplayMetrics();
+              Path p = new Path();
+              p.moveTo(m.widthPixels / 2f, m.heightPixels * from);
+              p.lineTo(m.widthPixels / 2f, m.heightPixels * to);
+              dispatchGesture(new GestureDescription.Builder()
+                  .addStroke(new GestureDescription.StrokeDescription(p, 0, 300)).build(), null, null);
+            }
+
+            private void open(String name) {
+              String[][] alias = {{"واتساب","whatsapp"},{"واتس","whatsapp"},{"يوتيوب","youtube"},{"انستقرام","instagram"},
+                  {"سناب","snapchat"},{"تيك توك","tiktok"},{"كروم","chrome"},{"تلقرام","telegram"}};
+              for (String[] a : alias) if (name.contains(a[0])) name = a[1];
+              PackageManager pm = getPackageManager();
+              Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+              for (ResolveInfo r : pm.queryIntentActivities(main, 0)) {
+                if (norm(r.loadLabel(pm).toString()).contains(name)) {
+                  startActivity(pm.getLaunchIntentForPackage(r.activityInfo.packageName)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                  return;
+                }
+              }
+              say("لم أجد التطبيق");
+            }
+
+            private void call(String name) {
+              if (name.startsWith("ب")) name = name.substring(1).trim();
+              if (checkSelfPermission("android.permission.READ_CONTACTS") != PackageManager.PERMISSION_GRANTED) {
+                say("اسمحي بالوصول لجهات الاتصال"); return;
+              }
+              try (Cursor c = getContentResolver().query(Phone.CONTENT_URI,
+                  new String[]{Phone.DISPLAY_NAME, Phone.NUMBER}, null, null, null)) {
+                while (c != null && c.moveToNext()) {
+                  String n = c.getString(0);
+                  if (n != null && norm(n).contains(name)) {
+                    startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(c.getString(1))))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return;
+                  }
+                }
+              }
+              say("لم أجد الاسم");
+            }
+
+            @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+            @Override public void onInterrupt() {}
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: {name: voice-app, path: app/build/outputs/apk/debug/app-debug.apk}
